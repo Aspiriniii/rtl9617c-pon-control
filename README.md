@@ -60,6 +60,7 @@ flowchart LR
 | **`pon-status`** | `/usr/sbin/pon-status` | 命令行光链路状态、注册阶段、BOSA 温度/光功率快速查询工具 |
 | **`pon-leds.uc`** | `/usr/share/rtl9617c/pon-leds.uc` | 轻量化 `ucode` 指示灯状态机，实时联动 PON 注册、LOS 失光与拨号灯效 |
 | **`89-rtl9617c-lan-ports`** | `/etc/uci-defaults/89-rtl9617c-lan-ports` | 首次开机自动规范物理网口顺序与命名 |
+| **`90-rtl9617c-pon-mode`** | `/etc/uci-defaults/90-rtl9617c-pon-mode` | 首次开机按机型修正线路模式（目前仅天邑 TYFCA1：`epon-d10g` → `gpon`，只改一次） |
 
 ---
 

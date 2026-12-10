@@ -60,6 +60,7 @@ flowchart LR
 | **`pon-status`** | `/usr/sbin/pon-status` | Fast CLI query tool for optical link state, activation stage, and BOSA temperature/power |
 | **`pon-leds.uc`** | `/usr/share/rtl9617c/pon-leds.uc` | Lightweight `ucode` LED controller tracking PON registration, RX LOS, and WAN link |
 | **`89-rtl9617c-lan-ports`** | `/etc/uci-defaults/89-rtl9617c-lan-ports` | First-boot LAN port naming normalization |
+| **`90-rtl9617c-pon-mode`** | `/etc/uci-defaults/90-rtl9617c-pon-mode` | First-boot per-board line mode correction (Tianyi TYFCA1 only: `epon-d10g` → `gpon`, once) |
 
 ---
 
