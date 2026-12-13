@@ -7,6 +7,9 @@ import { readfile, writefile, glob } from 'fs';
 const pon = '/sys/bus/platform/devices/4f5500000.pon/';
 let patterns = {};
 let wifi_bound = {};
+let wifi_shared_bound = null;
+let wifi_shared_off = false;
+let wifi_pkts = {};
 
 function fields(text) {
 	let result = {};
@@ -55,7 +58,76 @@ function live(status, now) {
 		now >= updated && now - updated < 5000;
 }
 
+function shared_wifi_led(led) {
+	let active = [];
+	let next_pkts = {};
+	let current = null;
+	let busy = null;
+
+	for (let path in glob('/sys/class/net/*/phy80211/device/device')) {
+		let id = readfile(path);
+		if (id == null) continue;
+		id = trim(id);
+		if (id != '0xc852' && id != '0x0192') continue;
+		let iface = split(path, '/')[4];
+		let net = '/sys/class/net/' + iface + '/';
+		let net_type = readfile(net + 'type');
+		if (net_type == null || trim(net_type) != '1') continue;
+		let flags = readfile(net + 'flags');
+		if (flags == null || (int(trim(flags), 16) & 1) == 0) continue;
+		let carrier = readfile(net + 'carrier');
+		if (carrier == null || trim(carrier) != '1') continue;
+		let idx = readfile(net + 'ifindex');
+		if (idx == null) continue;
+		let key = iface + ':' + trim(idx);
+		let rx = readfile(net + 'statistics/rx_packets');
+		let tx = readfile(net + 'statistics/tx_packets');
+		let pkts = (rx != null ? +trim(rx) : 0) + (tx != null ? +trim(tx) : 0);
+		let delta = exists(wifi_pkts, key) && pkts > wifi_pkts[key] ?
+			pkts - wifi_pkts[key] : 0;
+		next_pkts[key] = pkts;
+		let entry = { iface: iface, key: key, delta: delta };
+		push(active, entry);
+		if (key == wifi_shared_bound)
+			current = entry;
+		if (delta > 0 && (busy == null || delta > busy.delta))
+			busy = entry;
+	}
+	wifi_pkts = next_pkts;
+
+	if (length(active) == 0) {
+		if (wifi_shared_bound != null || !wifi_shared_off) {
+			put(led + 'trigger', 'none');
+			put(led + 'brightness', 0);
+			wifi_shared_bound = null;
+			wifi_shared_off = true;
+		}
+		return;
+	}
+
+	let chosen = current;
+	if (chosen == null || (chosen.delta == 0 && busy != null))
+		chosen = busy != null ? busy : active[0];
+
+	if (wifi_shared_bound == null) {
+		put(led + 'trigger', 'netdev');
+		put(led + 'device_name', chosen.iface);
+		put(led + 'link', 1);
+		put(led + 'rx', 1);
+		put(led + 'tx', 1);
+	} else if (wifi_shared_bound != chosen.key) {
+		put(led + 'device_name', chosen.iface);
+	}
+	wifi_shared_bound = chosen.key;
+	wifi_shared_off = false;
+}
+
 function wifi_leds() {
+	let shared = '/sys/class/leds/LED_WLAN/';
+	if (readfile(shared + 'max_brightness') != null) {
+		shared_wifi_led(shared);
+		return;
+	}
 	for (let path in glob('/sys/class/net/*/phy80211/device/device')) {
 		let id = readfile(path);
 		let name = id != null && trim(id) == '0xc852' ? 'LED_WLAN_5G' :
