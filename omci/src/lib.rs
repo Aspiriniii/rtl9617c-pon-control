@@ -18,6 +18,7 @@ use protocol::{Request, Response};
 #[repr(C)]
 pub struct Identity {
     serial: [u8; 8],
+    vendor: [u8; 4],
     equipment: [u8; 20],
     hardware: [u8; 14],
     software: [u8; 14],
@@ -40,10 +41,15 @@ pub struct Agent {
 #[no_mangle]
 pub unsafe extern "C" fn rtl9617c_omci_new(identity: *const Identity) -> *mut Agent {
     let Some(identity) = identity.as_ref() else { return std::ptr::null_mut() };
+    let vendor_id = if identity.vendor.iter().any(|&b| b != 0) {
+        identity.vendor.to_vec()
+    } else {
+        identity.serial[..4].to_vec()
+    };
     let identity = IdentityConfig {
         omcc_version: if identity.omcc_version == 0 { 0xb0 } else { identity.omcc_version },
         disable_enhanced_security: identity.disable_enhanced_security != 0,
-        vendor_id: identity.serial[..4].to_vec(),
+        vendor_id,
         equipment_id: identity.equipment.to_vec(),
         hardware_version: identity.hardware.to_vec(),
         software_version: identity.software.to_vec(),
@@ -500,6 +506,7 @@ mod tests {
     fn test_identity() -> Identity {
         Identity {
             serial: *b"TEST1234",
+            vendor: [0; 4],
             equipment: [0; 20],
             hardware: [0; 14],
             software: [0; 14],
@@ -511,6 +518,54 @@ mod tests {
             omcc_version: 0xb0,
             disable_enhanced_security: 0,
         }
+    }
+
+    #[test]
+    fn ffi_onu_g_vendor_id_defaults_to_serial_and_allows_override() {
+        fn get_onu_g_attr(agent: *mut Agent, mask: u16) -> [u8; protocol::BASELINE_LEN] {
+            let mut req = [0u8; protocol::BASELINE_LEN];
+            req[0..2].copy_from_slice(&0x0010u16.to_be_bytes());
+            req[2] = protocol::ACTION_GET;
+            req[3] = protocol::DEVICE_ID_BASELINE;
+            req[4..6].copy_from_slice(&schema::CLASS_ONU_G.to_be_bytes());
+            req[8..10].copy_from_slice(&mask.to_be_bytes());
+            let mut resp = [0u8; protocol::BASELINE_LEN];
+            let rc = unsafe {
+                rtl9617c_omci_dispatch(agent, req.as_ptr(), req.len(), resp.as_mut_ptr(), resp.len(), 0)
+            };
+            assert_eq!(rc, protocol::BASELINE_LEN as i32);
+            assert_eq!(resp[8], protocol::RESULT_SUCCESS);
+            assert_eq!(&resp[9..11], &mask.to_be_bytes());
+            resp
+        }
+
+        // Unset vendor ([0; 4]) falls back to first 4 bytes of serial_number.
+        let id_default = test_identity();
+        let agent = unsafe { rtl9617c_omci_new(&id_default) };
+        assert!(!agent.is_null());
+        let resp = get_onu_g_attr(agent, 0x8000);
+        assert_eq!(&resp[11..15], b"TEST");
+        unsafe { rtl9617c_omci_free(agent) };
+
+        // Explicit 4-byte vendor override replaces ONU-G attr 1 while keeping SN attr 3 intact.
+        let mut id_override = test_identity();
+        id_override.vendor = *b"ZTEG";
+        let agent = unsafe { rtl9617c_omci_new(&id_override) };
+        assert!(!agent.is_null());
+        let resp_vendor = get_onu_g_attr(agent, 0x8000);
+        assert_eq!(&resp_vendor[11..15], b"ZTEG");
+        let resp_sn = get_onu_g_attr(agent, 0x2000);
+        assert_eq!(&resp_sn[11..19], b"TEST1234");
+        unsafe { rtl9617c_omci_free(agent) };
+
+        // Short vendor override (< 4 bytes) is NUL-padded to 4 bytes.
+        let mut id_short = test_identity();
+        id_short.vendor = *b"CT\0\0";
+        let agent = unsafe { rtl9617c_omci_new(&id_short) };
+        assert!(!agent.is_null());
+        let resp_short = get_onu_g_attr(agent, 0x8000);
+        assert_eq!(&resp_short[11..15], b"CT\0\0");
+        unsafe { rtl9617c_omci_free(agent) };
     }
 
     unsafe extern "C" fn ok_apply(_ctx: *mut std::ffi::c_void, _paths: *const u8, _len: usize) -> i32 {

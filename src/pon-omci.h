@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 struct omci_identity {
-	uint8_t serial[8], equipment[20], hardware[14], software[14];
+	uint8_t serial[8], vendor[4], equipment[20], hardware[14], software[14];
 	uint8_t loid[24], password[12], operator_id[4];
 	uint8_t psk[16], has_psk;
 	uint8_t omcc_version, disable_enhanced_security;

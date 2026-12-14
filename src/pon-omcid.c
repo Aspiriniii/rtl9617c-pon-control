@@ -428,6 +428,12 @@ static int load_identity(struct omci_identity *identity)
 	for (i = 0; i < 8; i++)
 		if (fscanf(serial, "%2hhx", &identity->serial[i]) != 1) { result = -EINVAL; break; }
 	fclose(serial);
+	if (result) goto out;
+	const char *vendor = pon_config_option(&config, "vendor_id");
+	if (vendor && vendor[0])
+		memcpy(identity->vendor, vendor, strnlen(vendor, sizeof(identity->vendor)));
+	else
+		memcpy(identity->vendor, identity->serial, sizeof(identity->vendor));
 	identity_field(&config, "equipment_id", defaults.equipment_id, identity->equipment, sizeof(identity->equipment));
 	identity_field(&config, "hardware_version", defaults.hardware_version, identity->hardware, sizeof(identity->hardware));
 	identity_field(&config, "software_version", defaults.software_version, identity->software, sizeof(identity->software));
