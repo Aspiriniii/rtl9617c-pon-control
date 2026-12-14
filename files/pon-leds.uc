@@ -201,14 +201,17 @@ while (true) {
 			if (link.enabled != '1') current = 0;
 			else if (itu_patterns[state] != null) current = itu_patterns[state];
 			line_key = key;
+			auth_key = null;
 		}
 		let text = readfile('/var/run/pon-omci');
 		let omci = text == null ? null : fields(text);
-		let auth = live(omci, now) && omci.session == session ? +omci.auth : 0;
-		key = mode + ':' + session + ':' + auth;
+		let omci_live = live(omci, now) && omci.session == session;
+		let auth = omci_live ? +omci.auth : 0;
+		let provisioned = omci_live && +omci.paths > 0 && omci.error == '0';
+		key = mode + ':' + session + ':' + auth + ':' + provisioned;
 		if (key != auth_key) {
 			if (link.enabled == '1' && state == 'O5')
-				current = auth == 1 ? 1 : auth > 1 ? 0 : 250;
+				current = (auth == 1 || (auth == 0 && provisioned)) ? 1 : auth > 1 ? 0 : 250;
 			auth_key = key;
 		}
 	}
