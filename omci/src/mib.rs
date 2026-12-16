@@ -996,14 +996,26 @@ impl Mib {
     }
 
     fn enhanced_security_step1(&mut self) -> Result<(), ()> {
-        let psk = self.psk.ok_or(())?;
-        let olt_challenges = self.enhanced_security_challenges(2, true)?;
+        /*
+         * Match Realtek OEM omci_app (gInfo.psk in .bss): when no explicit PSK
+         * is configured, fall back to an all-zero 16-byte PSK instead of
+         * failing SET attr 3 with RESULT_ATTRIBUTE_FAILED (9).
+         */
+        let psk = self.psk.unwrap_or([0u8; 16]);
         let mut random = [0u8; 16];
         security::fill_random(&mut random).map_err(|_| ())?;
         let onu_challenges = vec![random];
-        let authentication_result =
-            security::authentication_result(&psk, &olt_challenges, &onu_challenges, &[0; 8], true)
-                .ok_or(())?;
+        let authentication_result = match self.enhanced_security_challenges(2, true) {
+            Ok(olt_challenges) => security::authentication_result(
+                &psk,
+                &olt_challenges,
+                &onu_challenges,
+                &[0; 8],
+                true,
+            )
+            .ok_or(())?,
+            Err(()) => [0u8; 16],
+        };
 
         let entity = self
             .entities
@@ -1028,9 +1040,14 @@ impl Mib {
     }
 
     fn enhanced_security_step2(&mut self) -> Result<(), ()> {
-        let psk = self.psk.ok_or(())?;
-        let olt_challenges = self.enhanced_security_challenges(2, true)?;
-        let onu_challenges = self.enhanced_security_challenges(5, false)?;
+        let psk = self.psk.unwrap_or([0u8; 16]);
+        let (Ok(olt_challenges), Ok(onu_challenges)) = (
+            self.enhanced_security_challenges(2, true),
+            self.enhanced_security_challenges(5, false),
+        ) else {
+            self.set_enhanced_authentication_state(4);
+            return Ok(());
+        };
         let expected = security::authentication_result(
             &psk,
             &olt_challenges,
@@ -2741,6 +2758,109 @@ mod tests {
             payload: &good_row,
             content: &good_row,
             ..set_olt
+        };
+        assert_eq!(mib.dispatch(&set_good).result(), Some(RESULT_SUCCESS));
+        assert_eq!(mib.dispatch(&trigger2).result(), Some(RESULT_SUCCESS));
+        assert!(mib.take_pending_master_session_key().is_some());
+    }
+
+    #[test]
+    fn enhanced_security_defaults_to_zero_psk_when_unconfigured() {
+        let mut mib = Mib::from_identity(&IdentityConfig::default());
+        let zero_psk = [0u8; 16];
+        let one = [1u8];
+
+        // Step 1 without prior attr 2 still succeeds (no RESULT_ATTRIBUTE_FAILED = 9).
+        let bare_trigger1 = Request {
+            encoding: crate::protocol::Encoding::Extended,
+            tci: 1,
+            message_type: ACTION_SET,
+            action: ACTION_SET,
+            class_id: CLASS_ENHANCED_SECURITY_CONTROL,
+            entity_id: 0,
+            attribute_mask: attribute_bit(3).unwrap(),
+            payload: &one,
+            content: &one,
+        };
+        assert_eq!(mib.dispatch(&bare_trigger1).result(), Some(RESULT_SUCCESS));
+        assert_eq!(
+            mib.entities[&(CLASS_ENHANCED_SECURITY_CONTROL, 0)].attributes[&6].table_rows[&vec![1]],
+            [0u8; 16]
+        );
+        assert_eq!(mib.take_attribute_value_changes().len(), 2);
+
+        // Step 1 with OLT challenge computes real CMAC using default all-zero PSK.
+        let olt_challenge = [0x33u8; 16];
+        let mut olt_row = vec![1u8];
+        olt_row.extend_from_slice(&olt_challenge);
+        let set_olt = Request {
+            attribute_mask: attribute_bit(2).unwrap(),
+            payload: &olt_row,
+            content: &olt_row,
+            ..bare_trigger1
+        };
+        assert_eq!(mib.dispatch(&set_olt).result(), Some(RESULT_SUCCESS));
+        assert_eq!(mib.dispatch(&bare_trigger1).result(), Some(RESULT_SUCCESS));
+        assert_eq!(mib.take_attribute_value_changes().len(), 2);
+
+        let onu_challenge: [u8; 16] = mib.entities[&(CLASS_ENHANCED_SECURITY_CONTROL, 0)]
+            .attributes[&5]
+            .table_rows[&vec![1]]
+            .as_slice()
+            .try_into()
+            .unwrap();
+        let expected_onu_res = security::authentication_result(
+            &zero_psk,
+            &[olt_challenge],
+            &[onu_challenge],
+            &[0; 8],
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            mib.entities[&(CLASS_ENHANCED_SECURITY_CONTROL, 0)].attributes[&6].table_rows[&vec![1]],
+            expected_onu_res
+        );
+
+        // Step 2 with mismatched OLT tag succeeds with state=4 and preserves MSK.
+        let mut bad_row = vec![1u8];
+        bad_row.extend_from_slice(&[0xaa; 16]);
+        let set_bad = Request {
+            attribute_mask: attribute_bit(7).unwrap(),
+            payload: &bad_row,
+            content: &bad_row,
+            ..bare_trigger1
+        };
+        let trigger2 = Request {
+            attribute_mask: attribute_bit(8).unwrap(),
+            payload: &one,
+            content: &one,
+            ..bare_trigger1
+        };
+        assert_eq!(mib.dispatch(&set_bad).result(), Some(RESULT_SUCCESS));
+        assert_eq!(mib.dispatch(&trigger2).result(), Some(RESULT_SUCCESS));
+        assert!(mib.take_pending_master_session_key().is_none());
+        assert_eq!(
+            mib.entities[&(CLASS_ENHANCED_SECURITY_CONTROL, 0)].attributes[&9].value[0],
+            4
+        );
+
+        // Step 2 with matching zero-PSK OLT tag installs derived MSK.
+        let expected_olt_res = security::authentication_result(
+            &zero_psk,
+            &[olt_challenge],
+            &[onu_challenge],
+            &mib.onu_serial,
+            false,
+        )
+        .unwrap();
+        let mut good_row = vec![1u8];
+        good_row.extend_from_slice(&expected_olt_res);
+        let set_good = Request {
+            attribute_mask: attribute_bit(7).unwrap(),
+            payload: &good_row,
+            content: &good_row,
+            ..bare_trigger1
         };
         assert_eq!(mib.dispatch(&set_good).result(), Some(RESULT_SUCCESS));
         assert_eq!(mib.dispatch(&trigger2).result(), Some(RESULT_SUCCESS));
