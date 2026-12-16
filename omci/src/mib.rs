@@ -21,15 +21,16 @@ use super::security;
 
 const TCONT_COUNT: u16 = 31;
 const TCONT_FIRST_ENTITY: u16 = 0x8000;
-const ETHERNET_UNI_COUNT: u16 = 4;
 const QUEUES_PER_TCONT: u16 = 8;
-const QUEUES_PER_UNI: u16 = 8;
 const UPSTREAM_PRIORITY_QUEUE_COUNT: u16 = TCONT_COUNT * QUEUES_PER_TCONT;
-const DOWNSTREAM_PRIORITY_QUEUE_COUNT: u16 = ETHERNET_UNI_COUNT * QUEUES_PER_UNI;
-const TOTAL_PRIORITY_QUEUE_COUNT: u16 =
-    UPSTREAM_PRIORITY_QUEUE_COUNT + DOWNSTREAM_PRIORITY_QUEUE_COUNT;
 const TOTAL_GEM_PORT_COUNT: u16 = 248;
 const VEIP_ENTITY: u16 = 0x0a01;
+// G.988 9.1.2: advertise N:1, 1:M, 1:P, N:M, 1:MP, N:MP, and N:P connectivity modes.
+const ONU2_G_CONNECTIVITY_CAPABILITY: u16 = 0x007f;
+// G.988 9.2.1: ANI-G defaults when DDM telemetry is not wired into OMCI.
+const ANI_G_GEM_BLOCK_LENGTH: u16 = 48;
+const ANI_G_OPTICAL_UNSUPPORTED: u16 = 0x8000;
+const ANI_G_RESPONSE_TIME_NS: u16 = 35_000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AttributeValueChange {
@@ -314,12 +315,12 @@ impl Mib {
             .read_only(3, vec![0, 0])
             .read_only(4, vec![1])
             .read_write(5, vec![1])
-            .read_only(6, TOTAL_PRIORITY_QUEUE_COUNT.to_be_bytes().to_vec())
+            .read_only(6, UPSTREAM_PRIORITY_QUEUE_COUNT.to_be_bytes().to_vec())
             .read_only(7, vec![TCONT_COUNT as u8])
             .read_only(8, vec![1])
             .read_only(9, TOTAL_GEM_PORT_COUNT.to_be_bytes().to_vec())
             .read_only(10, vec![0; 4])
-            .read_only(11, vec![0, 0])
+            .read_only(11, ONU2_G_CONNECTIVITY_CAPABILITY.to_be_bytes().to_vec())
             .read_write(12, vec![0])
             // The native backend provides fixed T-CONT queue associations.
             .read_only(13, 0u16.to_be_bytes().to_vec())
@@ -330,7 +331,21 @@ impl Mib {
 
         let ani = ManagedEntity::default()
             .read_only(1, vec![1])
-            .read_only(2, TCONT_COUNT.to_be_bytes().to_vec());
+            .read_only(2, TCONT_COUNT.to_be_bytes().to_vec())
+            .read_write(3, ANI_G_GEM_BLOCK_LENGTH.to_be_bytes().to_vec())
+            .read_only(4, vec![0])
+            .read_only(5, vec![0])
+            .read_write(6, vec![5])
+            .read_write(7, vec![9])
+            .read_write(8, vec![0])
+            .read_write(9, vec![0])
+            .read_only(10, ANI_G_OPTICAL_UNSUPPORTED.to_be_bytes().to_vec())
+            .read_write(11, vec![0xff])
+            .read_write(12, vec![0xff])
+            .read_only(13, ANI_G_RESPONSE_TIME_NS.to_be_bytes().to_vec())
+            .read_only(14, ANI_G_OPTICAL_UNSUPPORTED.to_be_bytes().to_vec())
+            .read_write(15, vec![0x81])
+            .read_write(16, vec![0x81]);
         mib.insert(CLASS_ANI_G, 0x8001, ani);
 
         // ONU power shedding is an autonomous singleton with zeroed timers.
@@ -732,9 +747,6 @@ impl Mib {
             let Some(attribute) = entity.attributes.get(&index) else {
                 return Response::new(request, RESULT_ATTRIBUTE_FAILED);
             };
-            if !attribute.upload && attribute.table_row_len.is_none() {
-                return Response::new(request, RESULT_ATTRIBUTE_FAILED);
-            }
             if attribute.table_row_len.is_some() {
                 if request.attribute_mask.count_ones() != 1 {
                     return Response::new(request, RESULT_PARAMETER_ERROR);
@@ -2733,5 +2745,190 @@ mod tests {
         assert_eq!(mib.dispatch(&set_good).result(), Some(RESULT_SUCCESS));
         assert_eq!(mib.dispatch(&trigger2).result(), Some(RESULT_SUCCESS));
         assert!(mib.take_pending_master_session_key().is_some());
+    }
+
+    #[test]
+    fn onu2_g_and_ani_g_expose_consistent_g988_capabilities() {
+        let mut mib = Mib::from_identity(&IdentityConfig::default());
+        let pq_count = mib
+            .entities
+            .keys()
+            .filter(|&&(class_id, _)| class_id == CLASS_PRIORITY_QUEUE)
+            .count() as u16;
+        assert_eq!(pq_count, UPSTREAM_PRIORITY_QUEUE_COUNT);
+        assert_eq!(
+            mib.entities[&(CLASS_ONU2_G, 0)].attributes[&6].value,
+            pq_count.to_be_bytes()
+        );
+        assert_eq!(
+            mib.entities[&(CLASS_ONU2_G, 0)].attributes[&11].value,
+            ONU2_G_CONNECTIVITY_CAPABILITY.to_be_bytes()
+        );
+
+        let empty: [u8; 0] = [];
+        let get_ani = Request {
+            encoding: crate::protocol::Encoding::Extended,
+            tci: 10,
+            message_type: ACTION_GET,
+            action: ACTION_GET,
+            class_id: CLASS_ANI_G,
+            entity_id: 0x8001,
+            attribute_mask: 0xffff,
+            payload: &empty,
+            content: &empty,
+        };
+        let resp = mib.dispatch(&get_ani);
+        assert_eq!(resp.result(), Some(RESULT_SUCCESS));
+        // 10B extended header + 7B GET response header + 21B ANI-G attrs 1..=16.
+        assert_eq!(resp.as_bytes().len(), 10 + 7 + 21);
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&3].value, 48u16.to_be_bytes());
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&6].value, [5]);
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&7].value, [9]);
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&10].value, 0x8000u16.to_be_bytes());
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&11].value, [0xff]);
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&12].value, [0xff]);
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&13].value, 35_000u16.to_be_bytes());
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&14].value, 0x8000u16.to_be_bytes());
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&15].value, [0x81]);
+        assert_eq!(mib.entities[&(CLASS_ANI_G, 0x8001)].attributes[&16].value, [0x81]);
+
+        let upload = Request {
+            encoding: crate::protocol::Encoding::Extended,
+            tci: 11,
+            message_type: ACTION_MIB_UPLOAD,
+            action: ACTION_MIB_UPLOAD,
+            class_id: CLASS_ONU_DATA,
+            entity_id: 0,
+            attribute_mask: 0,
+            payload: &empty,
+            content: &empty,
+        };
+        assert_eq!(mib.dispatch(&upload).as_bytes().len(), 12);
+        let ani_records: Vec<_> = mib
+            .upload_snapshot
+            .iter()
+            .filter(|rec| rec.class_id == CLASS_ANI_G)
+            .collect();
+        assert_eq!(ani_records.len(), 1);
+        assert_eq!(ani_records[0].attribute_mask, 0xffff);
+        assert_eq!(ani_records[0].values.len(), 21);
+    }
+
+    #[test]
+    fn pm_runtime_counters_are_readable_via_get_and_get_current_data_without_uploading() {
+        let mut mib = Mib::from_identity(&IdentityConfig::default());
+        let threshold = 0x0004u16.to_be_bytes();
+        let create = Request {
+            encoding: crate::protocol::Encoding::Extended,
+            tci: 1,
+            message_type: ACTION_CREATE,
+            action: ACTION_CREATE,
+            class_id: CLASS_ETHERNET_PM_HISTORY_DATA,
+            entity_id: 1,
+            attribute_mask: 0,
+            payload: &threshold,
+            content: &threshold,
+        };
+        assert_eq!(mib.dispatch(&create).result(), Some(RESULT_SUCCESS));
+
+        let empty: [u8; 0] = [];
+        for action in [ACTION_GET, ACTION_GET_CURRENT_DATA] {
+            let req = Request {
+                encoding: crate::protocol::Encoding::Extended,
+                tci: 2,
+                message_type: action,
+                action,
+                class_id: CLASS_ETHERNET_PM_HISTORY_DATA,
+                entity_id: 1,
+                attribute_mask: 0x3fff, // attrs 3..=16 (14 x 4B = 56B)
+                payload: &empty,
+                content: &empty,
+            };
+            let resp = mib.dispatch(&req);
+            assert_eq!(resp.result(), Some(RESULT_SUCCESS));
+            assert_eq!(resp.as_bytes().len(), 10 + 7 + 56);
+        }
+
+        let upload = Request {
+            encoding: crate::protocol::Encoding::Extended,
+            tci: 3,
+            message_type: ACTION_MIB_UPLOAD,
+            action: ACTION_MIB_UPLOAD,
+            class_id: CLASS_ONU_DATA,
+            entity_id: 0,
+            attribute_mask: 0,
+            payload: &empty,
+            content: &empty,
+        };
+        let _ = mib.dispatch(&upload);
+        let pm_records: Vec<_> = mib
+            .upload_snapshot
+            .iter()
+            .filter(|rec| rec.class_id == CLASS_ETHERNET_PM_HISTORY_DATA)
+            .collect();
+        assert_eq!(pm_records.len(), 1);
+        assert_eq!(pm_records[0].attribute_mask, 0xc000);
+    }
+
+    #[test]
+    fn create_accepts_gem_encryption_key_ring_and_optional_trailing_attributes() {
+        let mut mib = Mib::from_identity(&IdentityConfig::default());
+
+        // 11B ME 268 (omits optional attr 9 DS TD ptr and attr 10 encryption key ring).
+        let short_gem = [0x01, 0x00, 0x80, 0x00, 0x03, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let req_short = Request {
+            encoding: crate::protocol::Encoding::Extended,
+            tci: 1,
+            message_type: ACTION_CREATE,
+            action: ACTION_CREATE,
+            class_id: CLASS_GEM_PORT_NETWORK_CTP,
+            entity_id: 0x100,
+            attribute_mask: 0,
+            payload: &short_gem,
+            content: &short_gem,
+        };
+        assert_eq!(mib.dispatch(&req_short).result(), Some(RESULT_SUCCESS));
+        assert_eq!(
+            mib.entities[&(CLASS_GEM_PORT_NETWORK_CTP, 0x100)].attributes[&10].value,
+            [0]
+        );
+
+        // 14B ME 268 with attr 10 = 1 (upstream/unicast encryption enabled at CREATE time).
+        let mut enc_gem = [0u8; 14];
+        enc_gem[..11].copy_from_slice(&short_gem);
+        enc_gem[13] = 1;
+        let req_enc = Request {
+            entity_id: 0x101,
+            payload: &enc_gem,
+            content: &enc_gem,
+            ..req_short
+        };
+        assert_eq!(mib.dispatch(&req_enc).result(), Some(RESULT_SUCCESS));
+        assert_eq!(
+            mib.entities[&(CLASS_GEM_PORT_NETWORK_CTP, 0x101)].attributes[&10].value,
+            [1]
+        );
+
+        // Extended CREATEs omitting G.988 optional trailing Set-by-Create fields.
+        for (class_id, entity_id, len) in [
+            (CLASS_MAC_BRIDGE_SERVICE_PROFILE, 1, 12usize),
+            (CLASS_MAC_BRIDGE_PORT_CONFIG_DATA, 1, 13usize),
+            (CLASS_TRAFFIC_DESCRIPTOR, 1, 16usize),
+            (CLASS_MULTICAST_OPERATIONS_PROFILE, 1, 23usize),
+        ] {
+            let payload = vec![0u8; len];
+            let req = Request {
+                encoding: crate::protocol::Encoding::Extended,
+                tci: 2,
+                message_type: ACTION_CREATE,
+                action: ACTION_CREATE,
+                class_id,
+                entity_id,
+                attribute_mask: 0,
+                payload: &payload,
+                content: &payload,
+            };
+            assert_eq!(mib.dispatch(&req).result(), Some(RESULT_SUCCESS));
+        }
     }
 }

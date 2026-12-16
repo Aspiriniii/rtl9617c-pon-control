@@ -251,8 +251,8 @@ const MAC_BRIDGE_SERVICE_ATTRIBUTES: &[AttributeDefinition] = &[
     AttributeDefinition::read_write(6, 2).required(7),
     AttributeDefinition::read_write(7, 2).required(9),
     AttributeDefinition::read_write(8, 1).required(11),
-    AttributeDefinition::read_write(9, 1).required(12),
-    AttributeDefinition::read_write(10, 4).required(13),
+    AttributeDefinition::read_write(9, 1).optional(12),
+    AttributeDefinition::read_write(10, 4).optional(13),
 ];
 
 const MAC_BRIDGE_PORT_ATTRIBUTES: &[AttributeDefinition] = &[
@@ -268,7 +268,7 @@ const MAC_BRIDGE_PORT_ATTRIBUTES: &[AttributeDefinition] = &[
     AttributeDefinition::read_only(10, 6),
     AttributeDefinition::read_write(11, 2).with_default(UNUSED_U16),
     AttributeDefinition::read_write(12, 2).with_default(UNUSED_U16),
-    AttributeDefinition::read_write(13, 1).required(13),
+    AttributeDefinition::read_write(13, 1).optional(13),
 ];
 
 const FILTER_PREASSIGN_ATTRIBUTES: &[AttributeDefinition] = &[
@@ -425,8 +425,8 @@ const GEM_PORT_ATTRIBUTES: &[AttributeDefinition] = &[
     AttributeDefinition::read_only(6, 1),
     AttributeDefinition::read_write(7, 2).required(9),
     AttributeDefinition::read_only(8, 1),
-    AttributeDefinition::read_write(9, 2).required(11),
-    AttributeDefinition::read_write(10, 1),
+    AttributeDefinition::read_write(9, 2).optional(11),
+    AttributeDefinition::read_write(10, 1).optional(13),
 ];
 
 const GAL_PROFILE_ATTRIBUTES: &[AttributeDefinition] =
@@ -457,10 +457,10 @@ const TRAFFIC_DESCRIPTOR_ATTRIBUTES: &[AttributeDefinition] = &[
     AttributeDefinition::read_write(2, 4).required(4),
     AttributeDefinition::read_write(3, 4).required(8),
     AttributeDefinition::read_write(4, 4).required(12),
-    AttributeDefinition::read_write(5, 1).required(16),
-    AttributeDefinition::read_write(6, 1).required(17),
-    AttributeDefinition::read_write(7, 1).required(18),
-    AttributeDefinition::read_only(8, 1).required(19),
+    AttributeDefinition::read_write(5, 1).optional(16),
+    AttributeDefinition::read_write(6, 1).optional(17),
+    AttributeDefinition::read_write(7, 1).optional(18),
+    AttributeDefinition::read_only(8, 1).optional(19),
 ];
 
 const MULTICAST_GEM_ATTRIBUTES: &[AttributeDefinition] = &[
@@ -496,7 +496,7 @@ const MULTICAST_OPERATIONS_ATTRIBUTES: &[AttributeDefinition] = &[
     AttributeDefinition::read_write(13, 4).required(19),
     AttributeDefinition::read_write(14, 4),
     AttributeDefinition::read_write(15, 1),
-    AttributeDefinition::read_write(16, 3).required(23),
+    AttributeDefinition::read_write(16, 3).optional(23),
 ];
 
 const MULTICAST_SUBSCRIBER_ATTRIBUTES: &[AttributeDefinition] = &[

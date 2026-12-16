@@ -31,9 +31,16 @@
 #define PON_OMCI_INTERFACE "pon-omci"
 #define PON_OMCI_POLL_MS 1000
 #define PON_OMCI_TYPE_MASK 0x1f
+#define PON_OMCI_TYPE_SET 0x08
+#define PON_OMCI_TYPE_GET 0x09
+#define PON_OMCI_TYPE_GET_ALL_ALARMS 0x0b
+#define PON_OMCI_TYPE_GET_ALL_ALARMS_NEXT 0x0c
 #define PON_OMCI_TYPE_MIB_UPLOAD 0x0d
 #define PON_OMCI_TYPE_MIB_UPLOAD_NEXT 0x0e
 #define PON_OMCI_TYPE_AVC 0x11
+#define PON_OMCI_TYPE_GET_NEXT 0x1a
+#define PON_OMCI_TYPE_GET_CURRENT_DATA 0x1c
+#define PON_OMCI_TYPE_SET_TABLE 0x1d
 #define PON_OMCI_BASELINE_HEADER_BYTES 4
 #define PON_OMCI_EXTENDED_DEVICE_ID 0x0b
 #define PON_OMCI_CLASS332_SET_TYPE 0x08
@@ -269,6 +276,74 @@ static unsigned int omci_transaction_id(const uint8_t *frame, size_t length)
 	return (unsigned int)frame[0] << 8 | frame[1];
 }
 
+static unsigned int omci_class_id(const uint8_t *frame, size_t length)
+{
+	if (length < 6)
+		return 0;
+	return (unsigned int)frame[4] << 8 | frame[5];
+}
+
+static unsigned int omci_entity_id(const uint8_t *frame, size_t length)
+{
+	if (length < 8)
+		return 0;
+	return (unsigned int)frame[6] << 8 | frame[7];
+}
+
+static size_t omci_content_offset(const uint8_t *frame, size_t length)
+{
+	return (length >= PON_OMCI_BASELINE_HEADER_BYTES &&
+		frame[3] == PON_OMCI_EXTENDED_DEVICE_ID) ? 10U : 8U;
+}
+
+static bool omci_request_has_mask(unsigned int type)
+{
+	return type == PON_OMCI_TYPE_SET || type == PON_OMCI_TYPE_GET ||
+	       type == PON_OMCI_TYPE_GET_NEXT || type == PON_OMCI_TYPE_GET_CURRENT_DATA ||
+	       type == PON_OMCI_TYPE_SET_TABLE;
+}
+
+static bool omci_response_has_result(unsigned int type)
+{
+	return type != PON_OMCI_TYPE_GET_ALL_ALARMS &&
+	       type != PON_OMCI_TYPE_GET_ALL_ALARMS_NEXT &&
+	       type != PON_OMCI_TYPE_MIB_UPLOAD &&
+	       type != PON_OMCI_TYPE_MIB_UPLOAD_NEXT &&
+	       type != PON_OMCI_TYPE_AVC;
+}
+
+static void log_omci_rx(const uint8_t *frame, size_t length, unsigned int type, unsigned int tid)
+{
+	unsigned int class_id = omci_class_id(frame, length);
+	unsigned int entity_id = omci_entity_id(frame, length);
+	size_t offset = omci_content_offset(frame, length);
+
+	if (omci_request_has_mask(type) && length >= offset + 2) {
+		unsigned int mask = (unsigned int)frame[offset] << 8 | frame[offset + 1];
+
+		syslog(LOG_INFO, "OMCI rx type=0x%02x tid=0x%04x class=%u inst=0x%04x mask=0x%04x len=%zu",
+		       type, tid, class_id, entity_id, mask, length);
+	} else {
+		syslog(LOG_INFO, "OMCI rx type=0x%02x tid=0x%04x class=%u inst=0x%04x len=%zu",
+		       type, tid, class_id, entity_id, length);
+	}
+}
+
+static void log_omci_tx(const uint8_t *frame, size_t length, unsigned int type, unsigned int tid)
+{
+	unsigned int class_id = omci_class_id(frame, length);
+	unsigned int entity_id = omci_entity_id(frame, length);
+	size_t offset = omci_content_offset(frame, length);
+
+	if (omci_response_has_result(type) && length > offset) {
+		syslog(LOG_INFO, "OMCI tx type=0x%02x tid=0x%04x class=%u inst=0x%04x res=%u len=%zu",
+		       type, tid, class_id, entity_id, (unsigned int)frame[offset], length);
+	} else {
+		syslog(LOG_INFO, "OMCI tx type=0x%02x tid=0x%04x class=%u inst=0x%04x len=%zu",
+		       type, tid, class_id, entity_id, length);
+	}
+}
+
 /* Procd respawns this daemon after a transport failure; keep the count in a
  * side file because the status file is unlinked on exit. */
 static unsigned long long omci_restarts(void)
@@ -306,6 +381,7 @@ static void publish_status_json(const struct omci_agent *agent,
 {
 	char activation[PON_OMCI_PATH_BYTES], mac[PON_OMCI_MAC_BYTES];
 	char olt_vendor[8] = "", olt_equipment[24] = "", olt_version[20] = "";
+	char unicast_vlans[128] = "", multicast_vlans[128] = "", igmp_vlans[128] = "";
 	int olt_present;
 	char state[PON_OMCI_PATH_BYTES], data_path[PON_OMCI_PATH_BYTES];
 	char protocol[32] = "unknown", ploam_state[32], onu_id[32], omcc[32];
@@ -319,6 +395,8 @@ static void publish_status_json(const struct omci_agent *agent,
 
 	olt_present = rtl9617c_omci_olt_identity(agent, olt_vendor, sizeof(olt_vendor),
 	    olt_equipment, sizeof(olt_equipment), olt_version, sizeof(olt_version)) > 0;
+	rtl9617c_omci_vlans(agent, unicast_vlans, sizeof(unicast_vlans),
+	    multicast_vlans, sizeof(multicast_vlans), igmp_vlans, sizeof(igmp_vlans));
 	read_attribute("activation", activation, sizeof(activation));
 	read_attribute("mac", mac, sizeof(mac));
 	read_attribute("state", state, sizeof(state));
@@ -392,6 +470,12 @@ static void publish_status_json(const struct omci_agent *agent,
 	    fputs_json_string(stream, olt_equipment[0] ? olt_equipment : "-") < 0 ||
 	    fputs(",\"olt_version\":", stream) == EOF ||
 	    fputs_json_string(stream, olt_version[0] ? olt_version : "-") < 0 ||
+	    fputs(",\"vlans\":", stream) == EOF ||
+	    fputs_json_string(stream, unicast_vlans[0] ? unicast_vlans : "-") < 0 ||
+	    fputs(",\"multicast_vlans\":", stream) == EOF ||
+	    fputs_json_string(stream, multicast_vlans[0] ? multicast_vlans : "-") < 0 ||
+	    fputs(",\"igmp_vlans\":", stream) == EOF ||
+	    fputs_json_string(stream, igmp_vlans[0] ? igmp_vlans : "-") < 0 ||
 	    fputs("}\n", stream) == EOF)
 		error = EIO;
 	if (fclose(stream) && !error) error = errno;
@@ -510,6 +594,7 @@ static int publish_status(const char *path, const char *starttime,
 	struct timespec now;
 	char temporary[512];
 	char olt_vendor[8] = "", olt_equipment[24] = "", olt_version[20] = "";
+	char unicast_vlans[128] = "", multicast_vlans[128] = "", igmp_vlans[128] = "";
 	int olt_present;
 	FILE *stream;
 	int error = 0;
@@ -517,19 +602,24 @@ static int publish_status(const char *path, const char *starttime,
 	/* ME 131 OLT-G is optional; the empty template yields no vendor ID. */
 	olt_present = rtl9617c_omci_olt_identity(agent, olt_vendor, sizeof(olt_vendor),
 	    olt_equipment, sizeof(olt_equipment), olt_version, sizeof(olt_version)) > 0;
+	rtl9617c_omci_vlans(agent, unicast_vlans, sizeof(unicast_vlans),
+	    multicast_vlans, sizeof(multicast_vlans), igmp_vlans, sizeof(igmp_vlans));
 
 	clock_gettime(CLOCK_BOOTTIME, &now);
 	snprintf(temporary, sizeof(temporary), "%s.%ld", path, (long)getpid());
 	stream = open_private_temp(temporary);
 	if (!stream) return -errno;
-	if (fprintf(stream, "pid=%ld process_start=%s updated_ms=%llu rx=%llu tx=%llu invalid=%llu paths=%u error=%d session=%llu auth=%u olt=%d olt_vendor=%s olt_equipment=%s olt_version=%s\n",
+	if (fprintf(stream, "pid=%ld process_start=%s updated_ms=%llu rx=%llu tx=%llu invalid=%llu paths=%u error=%d session=%llu auth=%u olt=%d olt_vendor=%s olt_equipment=%s olt_version=%s vlans=%s multicast_vlans=%s igmp_vlans=%s\n",
 	    (long)getpid(), starttime, (unsigned long long)now.tv_sec * 1000 + now.tv_nsec / 1000000,
 	    received, transmitted, invalid,
 	    business->length >= 12 ? business->applied[2] | (unsigned int)business->applied[3] << 8 : 0,
 	    business->error, session, auth, olt_present,
 	    olt_vendor[0] ? olt_vendor : "-",
 	    olt_equipment[0] ? olt_equipment : "-",
-	    olt_version[0] ? olt_version : "-") < 0) error = errno;
+	    olt_version[0] ? olt_version : "-",
+	    unicast_vlans[0] ? unicast_vlans : "-",
+	    multicast_vlans[0] ? multicast_vlans : "-",
+	    igmp_vlans[0] ? igmp_vlans : "-") < 0) error = errno;
 	if (fclose(stream) && !error) error = errno;
 	if (!error && rename(temporary, path)) error = errno;
 	if (error) unlink(temporary);
@@ -665,8 +755,8 @@ int main(int argc, char **argv)
 		observation.last_rx_type = omci_message_type(input, (size_t)rx_length);
 		observation.last_rx_tid = omci_transaction_id(input, (size_t)rx_length);
 		if (verbose)
-			syslog(LOG_INFO, "OMCI rx type=0x%02x tid=0x%04x len=%d",
-			       observation.last_rx_type, observation.last_rx_tid, rx_length);
+			log_omci_rx(input, (size_t)rx_length, observation.last_rx_type,
+				    observation.last_rx_tid);
 		switch (observation.last_rx_type) {
 		case PON_OMCI_TYPE_MIB_UPLOAD:
 			observation.mib_upload++;
@@ -713,8 +803,8 @@ int main(int argc, char **argv)
 			observation.last_tx_type = omci_message_type(output, (size_t)length);
 			observation.last_tx_tid = omci_transaction_id(output, (size_t)length);
 			if (verbose)
-				syslog(LOG_INFO, "OMCI tx type=0x%02x tid=0x%04x len=%d",
-				       observation.last_tx_type, observation.last_tx_tid, length);
+				log_omci_tx(output, (size_t)length, observation.last_tx_type,
+					    observation.last_tx_tid);
 			if (observation.last_tx_type == PON_OMCI_TYPE_AVC)
 				observation.avc++;
 		} else {
@@ -754,8 +844,8 @@ int main(int argc, char **argv)
 			observation.last_tx_type = omci_message_type(output, (size_t)length);
 			observation.last_tx_tid = omci_transaction_id(output, (size_t)length);
 			if (verbose)
-				syslog(LOG_INFO, "OMCI tx type=0x%02x tid=0x%04x len=%d",
-				       observation.last_tx_type, observation.last_tx_tid, length);
+				log_omci_tx(output, (size_t)length, observation.last_tx_type,
+					    observation.last_tx_tid);
 			if (observation.last_tx_type == PON_OMCI_TYPE_AVC)
 				observation.avc++;
 		}

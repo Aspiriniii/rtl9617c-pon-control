@@ -25,6 +25,10 @@ int rtl9617c_omci_olt_identity(const struct omci_agent *agent,
 	char *vendor, size_t vendor_capacity,
 	char *equipment, size_t equipment_capacity,
 	char *version, size_t version_capacity);
+int rtl9617c_omci_vlans(const struct omci_agent *agent,
+	char *unicast, size_t unicast_capacity,
+	char *multicast, size_t multicast_capacity,
+	char *igmp_upstream, size_t igmp_upstream_capacity);
 int rtl9617c_omci_session_key(struct omci_agent *agent, uint8_t *output);
 void rtl9617c_omci_key_complete(struct omci_agent *agent, bool installed);
 int rtl9617c_omci_notification(struct omci_agent *agent, uint8_t *output, size_t output_capacity);

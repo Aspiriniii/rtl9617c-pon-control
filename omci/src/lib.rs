@@ -326,6 +326,61 @@ pub unsafe extern "C" fn rtl9617c_omci_olt_identity(
     if published { 1 } else { 0 }
 }
 
+/// Project the OLT-provisioned unicast, multicast (Class 281/309), and IGMP
+/// upstream (Class 309/310) VLAN IDs held by the MIB into NUL-terminated,
+/// comma-separated ASCII lists (e.g. "43,85"). Returns 1 when any VLAN ID is
+/// present, 0 when all sets are empty, -22 on a bad argument.
+#[no_mangle]
+pub unsafe extern "C" fn rtl9617c_omci_vlans(
+    agent: *const Agent,
+    unicast: *mut u8,
+    unicast_capacity: usize,
+    multicast: *mut u8,
+    multicast_capacity: usize,
+    igmp_upstream: *mut u8,
+    igmp_upstream_capacity: usize,
+) -> i32 {
+    let Some(agent) = agent.as_ref() else { return -22 };
+    if unicast.is_null() || multicast.is_null() || igmp_upstream.is_null() {
+        return -22;
+    }
+    if unicast_capacity == 0 || multicast_capacity == 0 || igmp_upstream_capacity == 0 {
+        return -22;
+    }
+    let snapshot = agent.mib.provisioning_snapshot();
+    let mut any = write_vlan_csv(&snapshot.vlan_ids, unicast, unicast_capacity);
+    any |= write_vlan_csv(&snapshot.multicast_vlan_ids, multicast, multicast_capacity);
+    any |= write_vlan_csv(&snapshot.igmp_upstream_vlan_ids, igmp_upstream, igmp_upstream_capacity);
+    if any { 1 } else { 0 }
+}
+
+fn write_vlan_csv(vlans: &BTreeSet<u16>, output: *mut u8, capacity: usize) -> bool {
+    let mut text = String::new();
+    for &vid in vlans {
+        if !(1..=4094).contains(&vid) {
+            continue;
+        }
+        let token = vid.to_string();
+        let extra = token.len() + usize::from(!text.is_empty());
+        if text.len() + extra >= capacity {
+            break;
+        }
+        if !text.is_empty() {
+            text.push(',');
+        }
+        text.push_str(&token);
+    }
+    if text.is_empty() {
+        unsafe { *output = 0 };
+        return false;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), output, text.len());
+        *output.add(text.len()) = 0;
+    }
+    true
+}
+
 /// OMCI text attributes are space padded, and the daemon publishes its state
 /// as whitespace-delimited key=value tokens, so each field must stay a single
 /// token. Spaces become underscores and trailing padding is dropped.
@@ -657,6 +712,60 @@ mod tests {
         let rc = unsafe { rtl9617c_omci_notification(agent, full.as_mut_ptr(), full.len()) };
         assert_eq!(rc, 0);
 
+        unsafe { rtl9617c_omci_free(agent) };
+    }
+
+    #[test]
+    fn omci_vlans_ffi_formats_csv_and_validates_buffers() {
+        let mut identity = Identity {
+            serial: *b"TEST1234",
+            vendor: *b"TEST",
+            equipment: [0; 20],
+            hardware: [0; 14],
+            software: [0; 14],
+            loid: [0; 24],
+            password: [0; 12],
+            operator: [0; 4],
+            psk: [0; 16],
+            has_psk: 0,
+            omcc_version: 0xb0,
+            disable_enhanced_security: 0,
+        };
+        let agent = unsafe { rtl9617c_omci_new(&identity as *const Identity) };
+        assert!(!agent.is_null());
+
+        let mut u = [0xAAu8; 32];
+        let mut m = [0xAAu8; 32];
+        let mut g = [0xAAu8; 32];
+        assert_eq!(
+            unsafe { rtl9617c_omci_vlans(std::ptr::null(), u.as_mut_ptr(), 32, m.as_mut_ptr(), 32, g.as_mut_ptr(), 32) },
+            -22
+        );
+        assert_eq!(
+            unsafe { rtl9617c_omci_vlans(agent, u.as_mut_ptr(), 0, m.as_mut_ptr(), 32, g.as_mut_ptr(), 32) },
+            -22
+        );
+        // Fresh MIB has no provisioned VLANs.
+        assert_eq!(
+            unsafe { rtl9617c_omci_vlans(agent, u.as_mut_ptr(), 32, m.as_mut_ptr(), 32, g.as_mut_ptr(), 32) },
+            0
+        );
+        assert_eq!(u[0], 0);
+        assert_eq!(m[0], 0);
+        assert_eq!(g[0], 0);
+
+        // Verify CSV formatting helper handles sorted multi-VIDs and tight buffer without truncating mid-VID.
+        let vids = BTreeSet::from([43u16, 85, 3961, 0, 4095]);
+        assert!(write_vlan_csv(&vids, m.as_mut_ptr(), m.len()));
+        let s = std::ffi::CStr::from_bytes_until_nul(&m).unwrap().to_str().unwrap();
+        assert_eq!(s, "43,85,3961");
+
+        let mut tiny = [0xAAu8; 7]; // fits "43,85\0" (6 bytes), rejects ",3961"
+        assert!(write_vlan_csv(&vids, tiny.as_mut_ptr(), tiny.len()));
+        let s_tiny = std::ffi::CStr::from_bytes_until_nul(&tiny).unwrap().to_str().unwrap();
+        assert_eq!(s_tiny, "43,85");
+
+        let _ = &mut identity;
         unsafe { rtl9617c_omci_free(agent) };
     }
 }
