@@ -453,10 +453,10 @@ const TRAFFIC_SCHEDULER_ATTRIBUTES: &[AttributeDefinition] = &[
 ];
 
 const TRAFFIC_DESCRIPTOR_ATTRIBUTES: &[AttributeDefinition] = &[
-    AttributeDefinition::read_write(1, 4).required(0),
-    AttributeDefinition::read_write(2, 4).required(4),
-    AttributeDefinition::read_write(3, 4).required(8),
-    AttributeDefinition::read_write(4, 4).required(12),
+    AttributeDefinition::read_write(1, 4).optional(0),
+    AttributeDefinition::read_write(2, 4).optional(4),
+    AttributeDefinition::read_write(3, 4).optional(8),
+    AttributeDefinition::read_write(4, 4).optional(12),
     AttributeDefinition::read_write(5, 1).optional(16),
     AttributeDefinition::read_write(6, 1).optional(17),
     AttributeDefinition::read_write(7, 1).optional(18),
@@ -490,10 +490,10 @@ const MULTICAST_OPERATIONS_ATTRIBUTES: &[AttributeDefinition] = &[
     AttributeDefinition::read_write_table(7, 24),
     AttributeDefinition::read_write_table(8, 24),
     AttributeDefinition::read_only_table(9, 1),
-    AttributeDefinition::read_write(10, 1).required(10),
-    AttributeDefinition::read_write(11, 4).required(11),
-    AttributeDefinition::read_write(12, 4).required(15),
-    AttributeDefinition::read_write(13, 4).required(19),
+    AttributeDefinition::read_write(10, 1).optional(10),
+    AttributeDefinition::read_write(11, 4).optional(11),
+    AttributeDefinition::read_write(12, 4).optional(15),
+    AttributeDefinition::read_write(13, 4).optional(19),
     AttributeDefinition::read_write(14, 4),
     AttributeDefinition::read_write(15, 1),
     AttributeDefinition::read_write(16, 3).optional(23),
@@ -502,9 +502,9 @@ const MULTICAST_OPERATIONS_ATTRIBUTES: &[AttributeDefinition] = &[
 const MULTICAST_SUBSCRIBER_ATTRIBUTES: &[AttributeDefinition] = &[
     AttributeDefinition::read_write(1, 1).required(0),
     AttributeDefinition::read_write(2, 2).required(1),
-    AttributeDefinition::read_write(3, 2).required(3),
-    AttributeDefinition::read_write(4, 4).required(5),
-    AttributeDefinition::read_write(5, 1).required(9),
+    AttributeDefinition::read_write(3, 2).optional(3),
+    AttributeDefinition::read_write(4, 4).optional(5),
+    AttributeDefinition::read_write(5, 1).optional(9),
 ];
 
 const MULTICAST_MONITOR_ATTRIBUTES: &[AttributeDefinition] = &[

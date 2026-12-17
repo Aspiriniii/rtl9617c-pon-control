@@ -2118,9 +2118,11 @@ mod tests {
                     _ => None,
                 })
                 .max()
-                .expect("OLT-created ME has a required create field");
+                .unwrap_or(0);
             assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length]).is_some());
-            assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length - 1]).is_none());
+            if length > 0 {
+                assert!(Mib::dynamic_entity(definition.class_id, &vec![0; length - 1]).is_none());
+            }
         }
     }
 
@@ -3033,8 +3035,12 @@ mod tests {
         for (class_id, entity_id, len) in [
             (CLASS_MAC_BRIDGE_SERVICE_PROFILE, 1, 12usize),
             (CLASS_MAC_BRIDGE_PORT_CONFIG_DATA, 1, 13usize),
-            (CLASS_TRAFFIC_DESCRIPTOR, 1, 16usize),
-            (CLASS_MULTICAST_OPERATIONS_PROFILE, 1, 23usize),
+            (CLASS_TRAFFIC_DESCRIPTOR, 1, 0usize),
+            (CLASS_TRAFFIC_DESCRIPTOR, 2, 8usize),
+            (CLASS_TRAFFIC_DESCRIPTOR, 3, 16usize),
+            (CLASS_MULTICAST_OPERATIONS_PROFILE, 1, 10usize),
+            (CLASS_MULTICAST_OPERATIONS_PROFILE, 2, 23usize),
+            (CLASS_MULTICAST_SUBSCRIBER_CONFIG, 1, 3usize),
         ] {
             let payload = vec![0u8; len];
             let req = Request {
@@ -3050,5 +3056,26 @@ mod tests {
             };
             assert_eq!(mib.dispatch(&req).result(), Some(RESULT_SUCCESS));
         }
+
+        // Huawei XG-PON OLT sends 8-byte Extended CREATE for ME 280 (CIR + PIR only).
+        let td_payload = [0x00, 0x01, 0x86, 0xa0, 0x00, 0x0f, 0x42, 0x40];
+        let td_req = Request {
+            encoding: crate::protocol::Encoding::Extended,
+            tci: 3,
+            message_type: ACTION_CREATE,
+            action: ACTION_CREATE,
+            class_id: CLASS_TRAFFIC_DESCRIPTOR,
+            entity_id: 4,
+            attribute_mask: 0,
+            payload: &td_payload,
+            content: &td_payload,
+        };
+        assert_eq!(mib.dispatch(&td_req).result(), Some(RESULT_SUCCESS));
+        let td = &mib.entities[&(CLASS_TRAFFIC_DESCRIPTOR, 4)];
+        assert_eq!(td.attributes[&1].value, td_payload[0..4]);
+        assert_eq!(td.attributes[&2].value, td_payload[4..8]);
+        assert_eq!(td.attributes[&3].value, [0; 4]);
+        assert_eq!(td.attributes[&4].value, [0; 4]);
+        assert_eq!(td.attributes[&8].value, [0]);
     }
 }
